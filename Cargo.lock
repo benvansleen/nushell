@@ -6702,7 +6702,7 @@ dependencies = [
 [[package]]
 name = "reedline"
 version = "0.45.0"
-source = "git+https://github.com/nushell/reedline?branch=main#f2fa4ce9e31450b8d0c4aa51b4ff570405e52ce0"
+source = "git+https://github.com/benvansleen/reedline?branch=test%2Fkeychords-and-skim#858292157eef0830afe36485e188745eb9a965da"
 dependencies = [
  "arboard",
  "chrono",
@@ -10224,3 +10224,8 @@ checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
 dependencies = [
  "zune-core",
 ]
+
+[[patch.unused]]
+name = "reedline"
+version = "0.45.0"
+source = "git+https://github.com/nushell/reedline?branch=main#f2fa4ce9e31450b8d0c4aa51b4ff570405e52ce0"
