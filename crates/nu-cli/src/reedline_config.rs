@@ -1,16 +1,17 @@
-use crate::{NuHelpCompleter, menus::NuMenuCompleter};
+use crate::{menus::NuMenuCompleter, NuHelpCompleter};
 use crossterm::event::{KeyCode, KeyModifiers};
 use nu_ansi_term::Style;
 use nu_color_config::{color_record_to_nustyle, lookup_ansi_color_style};
 use nu_engine::eval_block;
 use nu_parser::parse;
 use nu_protocol::{
-    Config, EditBindings, FromValue, ParsedKeybinding, ParsedMenu, PipelineData, Record,
-    ShellError, Span, Type, Value,
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
-    extract_value,
+    extract_value, Config, EditBindings, FromValue, ParsedKeybinding, ParsedMenu, PipelineData,
+    Record, ShellError, Span, Type, Value,
 };
+#[cfg(feature = "skim")]
+use reedline::SkimMenu;
 use reedline::{
     ColumnarMenu, DescriptionMenu, DescriptionMode, EditCommand, IdeMenu, KeyCombination,
     Keybindings, ListMenu, MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, TextObject,
@@ -204,8 +205,9 @@ fn add_menu(
             "list" => add_list_menu(line_editor, menu, engine_state, stack, config),
             "ide" => add_ide_menu(line_editor, menu, engine_state, stack, config),
             "description" => add_description_menu(line_editor, menu, engine_state, stack, config),
+            "skim" => add_skim_menu(line_editor, menu, engine_state, stack, config),
             str => Err(ShellError::InvalidValue {
-                valid: "'columnar', 'list', 'ide', or 'description'".into(),
+                valid: valid_menu_layouts().into(),
                 actual: format!("'{str}'"),
                 span,
             }),
@@ -216,6 +218,17 @@ fn add_menu(
             actual: menu.r#type.get_type(),
             span,
         })
+    }
+}
+
+fn valid_menu_layouts() -> &'static str {
+    #[cfg(feature = "skim")]
+    {
+        "'columnar', 'list', 'ide', 'description', or 'skim'"
+    }
+    #[cfg(not(feature = "skim"))]
+    {
+        "'columnar', 'list', 'ide', or 'description'"
     }
 }
 
@@ -640,6 +653,71 @@ pub(crate) fn add_description_menu(
     };
 
     Ok(line_editor.with_menu(completer))
+}
+
+#[cfg(feature = "skim")]
+pub(crate) fn add_skim_menu(
+    line_editor: Reedline,
+    menu: &ParsedMenu,
+    engine_state: Arc<EngineState>,
+    stack: &Stack,
+    config: Arc<Config>,
+) -> Result<Reedline, ShellError> {
+    let name = menu.name.to_expanded_string("", &config);
+    let mut skim_menu = SkimMenu::default().with_name(&name);
+
+    skim_menu = set_menu_style(skim_menu, &menu.style);
+
+    let marker = menu.marker.to_expanded_string("", &config);
+    skim_menu = skim_menu.with_marker(&marker);
+
+    let only_buffer_difference = menu.only_buffer_difference.as_bool()?;
+    skim_menu = skim_menu.with_only_buffer_difference(only_buffer_difference);
+
+    let span = menu.r#type.span();
+    let completer = if let Some(closure) = &menu.source {
+        let menu_completer = NuMenuCompleter::new(
+            closure.block_id,
+            span,
+            stack.captures_to_stack(closure.captures.clone()),
+            engine_state,
+            only_buffer_difference,
+        );
+        ReedlineMenu::WithCompleter {
+            menu: Box::new(skim_menu),
+            completer: Box::new(menu_completer),
+        }
+    } else if name == "history_menu" {
+        ReedlineMenu::HistoryMenu(Box::new(skim_menu))
+    } else if name == "help_menu" {
+        let menu_completer = NuHelpCompleter::new(engine_state, config);
+        ReedlineMenu::WithCompleter {
+            menu: Box::new(skim_menu),
+            completer: Box::new(menu_completer),
+        }
+    } else {
+        ReedlineMenu::EngineCompleter(Box::new(skim_menu))
+    };
+
+    Ok(line_editor.with_menu(completer))
+}
+
+#[cfg(not(feature = "skim"))]
+pub(crate) fn add_skim_menu(
+    _line_editor: Reedline,
+    menu: &ParsedMenu,
+    _engine_state: Arc<EngineState>,
+    _stack: &Stack,
+    _config: Arc<Config>,
+) -> Result<Reedline, ShellError> {
+    let span = menu.r#type.span();
+    Err(ShellError::GenericError {
+        error: "skim layout is not available".into(),
+        msg: "The 'skim' menu layout requires Nushell to be built with the 'skim' feature.".into(),
+        span: Some(span),
+        help: Some("Rebuild Nushell with `--features skim` to enable skim menus.".into()),
+        inner: vec![],
+    })
 }
 
 fn add_menu_keybindings(keybindings: &mut Keybindings) {

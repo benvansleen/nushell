@@ -344,6 +344,9 @@ system-clipboard = [
   "nu-cli/system-clipboard",
 ]
 
+# Optional skim-based completion menus
+skim = ["nu-cli/skim"]
+
 # Stable (Default)
 trash-support = ["nu-command/trash-support"]
 

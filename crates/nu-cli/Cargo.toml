@@ -52,6 +52,7 @@ which = { workspace = true }
 plugin = ["nu-plugin-engine"]
 system-clipboard = ["reedline/system_clipboard"]
 sqlite = ["reedline/sqlite", "nu-protocol/sqlite"]
+skim = ["reedline/skim"]
 
 [lints]
 workspace = true
