@@ -12,10 +12,10 @@ use nu_protocol::{
     extract_value,
 };
 use reedline::{
-    ColumnarMenu, DescriptionMenu, DescriptionMode, EditCommand, IdeMenu, Keybindings, ListMenu,
-    MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, TextObject, TextObjectScope,
-    TextObjectType, TraversalDirection, default_emacs_keybindings, default_vi_insert_keybindings,
-    default_vi_normal_keybindings,
+    ColumnarMenu, DescriptionMenu, DescriptionMode, EditCommand, IdeMenu, KeyCombination,
+    Keybindings, ListMenu, MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, TextObject,
+    TextObjectScope, TextObjectType, TraversalDirection, default_emacs_keybindings,
+    default_vi_insert_keybindings, default_vi_normal_keybindings,
 };
 use std::sync::Arc;
 
@@ -802,11 +802,37 @@ fn add_parsed_keybinding(
     keybinding: &ParsedKeybinding,
     config: &Config,
 ) -> Result<(), ShellError> {
-    let Ok(modifier_str) = keybinding.modifier.as_str() else {
+    let event = parse_event(&keybinding.event, config)?;
+
+    match &keybinding.keycode {
+        Value::List { .. } => {
+            let sequence = parse_key_sequence(&keybinding.keycode, &keybinding.modifier)?;
+            if let Some(event) = event {
+                keybindings.add_sequence_binding(sequence, event);
+            } else {
+                keybindings.remove_sequence_binding(sequence);
+            }
+        }
+        _ => {
+            let modifier = parse_modifier(&keybinding.modifier)?;
+            let keycode = parse_keycode(&keybinding.keycode)?;
+            if let Some(event) = event {
+                keybindings.add_binding(modifier, keycode, event);
+            } else {
+                keybindings.remove_binding(modifier, keycode);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_modifier(value: &Value) -> Result<KeyModifiers, ShellError> {
+    let Ok(modifier_str) = value.as_str() else {
         return Err(ShellError::RuntimeTypeMismatch {
             expected: Type::String,
-            actual: keybinding.modifier.get_type(),
-            span: keybinding.modifier.span(),
+            actual: value.get_type(),
+            span: value.span(),
         });
     };
 
@@ -825,28 +851,32 @@ fn add_parsed_keybinding(
                         valid: "'control', 'shift', 'alt', 'super', 'hyper', 'meta', or 'none'"
                             .into(),
                         actual: format!("'{part}'"),
-                        span: keybinding.modifier.span(),
+                        span: value.span(),
                     });
                 }
             }
         }
     }
 
-    let Ok(keycode) = keybinding.keycode.as_str() else {
+    Ok(modifier)
+}
+
+fn parse_keycode(value: &Value) -> Result<KeyCode, ShellError> {
+    let Ok(keycode) = value.as_str() else {
         return Err(ShellError::RuntimeTypeMismatch {
             expected: Type::String,
-            actual: keybinding.keycode.get_type(),
-            span: keybinding.keycode.span(),
+            actual: value.get_type(),
+            span: value.span(),
         });
     };
 
     let keycode_lower = keycode.to_ascii_lowercase();
 
-    let keycode = if let Some(rest) = keycode_lower.strip_prefix("char_") {
+    if let Some(rest) = keycode_lower.strip_prefix("char_") {
         let error = |valid: &str, actual: &str| ShellError::InvalidValue {
             valid: valid.into(),
             actual: actual.into(),
-            span: keybinding.keycode.span(),
+            span: value.span(),
         };
 
         let mut char_iter = rest.chars();
@@ -863,24 +893,24 @@ fn add_parsed_keybinding(
             _ => return Err(error("'char_<char>' or 'char_u<hex code>'", keycode)),
         };
 
-        KeyCode::Char(char)
+        Ok(KeyCode::Char(char))
     } else {
         match keycode_lower.as_str() {
-            "backspace" => KeyCode::Backspace,
-            "enter" => KeyCode::Enter,
-            "space" => KeyCode::Char(' '),
-            "down" => KeyCode::Down,
-            "up" => KeyCode::Up,
-            "left" => KeyCode::Left,
-            "right" => KeyCode::Right,
-            "home" => KeyCode::Home,
-            "end" => KeyCode::End,
-            "pageup" => KeyCode::PageUp,
-            "pagedown" => KeyCode::PageDown,
-            "tab" => KeyCode::Tab,
-            "backtab" => KeyCode::BackTab,
-            "delete" => KeyCode::Delete,
-            "insert" => KeyCode::Insert,
+            "backspace" => Ok(KeyCode::Backspace),
+            "enter" => Ok(KeyCode::Enter),
+            "space" => Ok(KeyCode::Char(' ')),
+            "down" => Ok(KeyCode::Down),
+            "up" => Ok(KeyCode::Up),
+            "left" => Ok(KeyCode::Left),
+            "right" => Ok(KeyCode::Right),
+            "home" => Ok(KeyCode::Home),
+            "end" => Ok(KeyCode::End),
+            "pageup" => Ok(KeyCode::PageUp),
+            "pagedown" => Ok(KeyCode::PageDown),
+            "tab" => Ok(KeyCode::Tab),
+            "backtab" => Ok(KeyCode::BackTab),
+            "delete" => Ok(KeyCode::Delete),
+            "insert" => Ok(KeyCode::Insert),
             c if c.starts_with('f') => c[1..]
                 .parse()
                 .ok()
@@ -889,27 +919,70 @@ fn add_parsed_keybinding(
                 .ok_or(ShellError::InvalidValue {
                     valid: "'f1', 'f2', ..., or 'f35'".into(),
                     actual: format!("'{keycode}'"),
-                    span: keybinding.keycode.span(),
-                })?,
-            "null" => KeyCode::Null,
-            "esc" | "escape" => KeyCode::Esc,
-            _ => {
-                return Err(ShellError::InvalidValue {
-                    valid: "a crossterm KeyCode".into(),
-                    actual: format!("'{keycode}'"),
-                    span: keybinding.keycode.span(),
-                });
-            }
+                    span: value.span(),
+                }),
+            "null" => Ok(KeyCode::Null),
+            "esc" | "escape" => Ok(KeyCode::Esc),
+            _ => Err(ShellError::InvalidValue {
+                valid: "a crossterm KeyCode".into(),
+                actual: format!("'{keycode}'"),
+                span: value.span(),
+            }),
         }
+    }
+}
+
+fn parse_key_sequence(
+    value: &Value,
+    default_modifier_value: &Value,
+) -> Result<Vec<KeyCombination>, ShellError> {
+    let Value::List { vals, .. } = value else {
+        return Err(ShellError::RuntimeTypeMismatch {
+            expected: Type::list(Type::Any),
+            actual: value.get_type(),
+            span: value.span(),
+        });
     };
 
-    if let Some(event) = parse_event(&keybinding.event, config)? {
-        keybindings.add_binding(modifier, keycode, event);
-    } else {
-        keybindings.remove_binding(modifier, keycode);
+    if vals.is_empty() {
+        return Err(ShellError::InvalidValue {
+            valid: "a non-empty list of keycodes".into(),
+            actual: "an empty list".into(),
+            span: value.span(),
+        });
     }
 
-    Ok(())
+    let default_modifier = parse_modifier(default_modifier_value)?;
+
+    vals.iter()
+        .map(|entry| match entry {
+            Value::String { .. } => {
+                let key_code = parse_keycode(entry)?;
+                Ok(KeyCombination {
+                    modifier: default_modifier,
+                    key_code,
+                })
+            }
+            Value::Record { val: record, .. } => {
+                let span = entry.span();
+                let keycode_value = extract_value("keycode", record, span)?;
+                let modifier = match record.get("modifier") {
+                    Some(value) => parse_modifier(value)?,
+                    None => default_modifier,
+                };
+                let key_code = parse_keycode(keycode_value)?;
+                Ok(KeyCombination {
+                    modifier,
+                    key_code,
+                })
+            }
+            _ => Err(ShellError::RuntimeTypeMismatch {
+                expected: Type::custom("string or record"),
+                actual: entry.get_type(),
+                span: entry.span(),
+            }),
+        })
+        .collect()
 }
 
 enum EventType<'config> {
@@ -1420,6 +1493,7 @@ fn parse_text_object(
 mod test {
     use super::*;
     use nu_protocol::record;
+    use reedline::KeySequence;
 
     #[test]
     fn test_send_event() {
@@ -1595,6 +1669,98 @@ mod test {
             Some(ReedlineEvent::Edit(vec![EditCommand::MoveLeft {
                 select: true
             }]))
+        );
+    }
+
+    #[test]
+    fn test_sequence_keybinding_uses_default_modifier() {
+        let keybinding = ParsedKeybinding {
+            name: None,
+            modifier: Value::test_string("control"),
+            keycode: Value::list(
+                vec![
+                    Value::test_string("char_x"),
+                    Value::test_string("char_s"),
+                ],
+                Span::test_data(),
+            ),
+            event: Value::test_record(record! {
+                "send" => Value::test_string("Enter"),
+            }),
+            mode: Value::test_string("emacs"),
+        };
+
+        let mut keybindings = Keybindings::default();
+        let config = Config::default();
+
+        add_parsed_keybinding(&mut keybindings, &keybinding, &config).unwrap();
+
+        let sequence = KeySequence::from(vec![
+            KeyCombination {
+                modifier: KeyModifiers::CONTROL,
+                key_code: KeyCode::Char('x'),
+            },
+            KeyCombination {
+                modifier: KeyModifiers::CONTROL,
+                key_code: KeyCode::Char('s'),
+            },
+        ]);
+
+        assert_eq!(
+            keybindings
+                .get_sequence_keybindings()
+                .get(&sequence)
+                .cloned(),
+            Some(ReedlineEvent::Enter)
+        );
+    }
+
+    #[test]
+    fn test_sequence_keybinding_supports_per_step_modifiers() {
+        let keybinding = ParsedKeybinding {
+            name: None,
+            modifier: Value::test_string("none"),
+            keycode: Value::list(
+                vec![
+                    Value::test_record(record! {
+                        "modifier" => Value::test_string("alt"),
+                        "keycode" => Value::test_string("char_w"),
+                    }),
+                    Value::test_record(record! {
+                        "modifier" => Value::test_string("none"),
+                        "keycode" => Value::test_string("char_j"),
+                    }),
+                ],
+                Span::test_data(),
+            ),
+            event: Value::test_record(record! {
+                "send" => Value::test_string("Enter"),
+            }),
+            mode: Value::test_string("emacs"),
+        };
+
+        let mut keybindings = Keybindings::default();
+        let config = Config::default();
+
+        add_parsed_keybinding(&mut keybindings, &keybinding, &config).unwrap();
+
+        let sequence = KeySequence::from(vec![
+            KeyCombination {
+                modifier: KeyModifiers::ALT,
+                key_code: KeyCode::Char('w'),
+            },
+            KeyCombination {
+                modifier: KeyModifiers::NONE,
+                key_code: KeyCode::Char('j'),
+            },
+        ]);
+
+        assert_eq!(
+            keybindings
+                .get_sequence_keybindings()
+                .get(&sequence)
+                .cloned(),
+            Some(ReedlineEvent::Enter)
         );
     }
 }
